@@ -9,6 +9,7 @@ Author: Lorenzo Di Fuccia
 Requirements: pyscard, PyQt5 (optional for GUI)
 """
 
+import os
 import sys
 import argparse
 import base64
@@ -21,10 +22,10 @@ from smartcard.scard import *
 # GUI (optional)
 try:
     from PyQt5 import QtWidgets, QtGui, QtCore
+    os.environ["QT_LOGGING_RULES"] = "qt.qpa.wayland*=false"
     HAS_QT = True
 except Exception:
     HAS_QT = False
-
 
 
 # ACS APDUs
@@ -44,7 +45,6 @@ OMNIKEY_CHANGE_PIN_APDU = [0xFF, 0x21, 0x00, 0x00, 0x06] # + 3 bytes old PSC + 3
 OMNIKEY_READ_PROT_APDU = [0xFF, 0xB0, 0x01, 0x00, 0x04]  # READ BINARY at 0x0100
 OMNIKEY_READ_SEC_APDU  = [0xFF, 0xB0, 0x01, 0x04, 0x04]  # READ BINARY at 0x0104
 
-
 # Card constants
 MAIN_MEM_SIZE = 256            # main EEPROM bytes
 PROT_BITS = 32                 # first 32 bytes have protection bits
@@ -56,7 +56,6 @@ DEFAULT_READ_CHUNK_SIZE = 32   # default chunk size for read operations (bytes)
                                 # some readers cap the response per-transaction
                                 # regardless of Le. read() loops in chunks to work
                                 # around both issues.
-
 
 # Custom exceptions
 class INSNotSupportedError(RuntimeError):
@@ -78,7 +77,6 @@ class WrongPINError(RuntimeError):
     """Raised when reader returns 63 Cx - Wrong PIN with retries remaining"""
     pass
 
-
 # Utility helpers
 def hexdump(data: bytes, width=16):
     """Create hex dump with ASCII representation"""
@@ -94,7 +92,6 @@ def hexdump(data: bytes, width=16):
 def format_apdu(apdu):
     """Format APDU as hex string"""
     return ' '.join(f"{b:02X}" for b in apdu)
-
 
 # Card interface class
 class SLE4442Interface:
@@ -355,7 +352,7 @@ class SLE4442Interface:
         bytes_written = 0
 
         for i in range(0, len(data), self.write_chunk_size):
-            chunk = data[i:i+self.write_chunk_size]
+            chunk = data[i:i + self.write_chunk_size]
             current_addr = addr + i
 
             apdu = write_apdu_base + [current_addr, len(chunk)] + list(chunk)
@@ -365,7 +362,8 @@ class SLE4442Interface:
             bytes_written += len(chunk)
 
         if self.log_callback:
-            self.log_callback(f"Wrote {bytes_written} bytes in {(len(data) + self.write_chunk_size - 1) // self.write_chunk_size} chunks")
+            self.log_callback(
+                f"Wrote {bytes_written} bytes in {(len(data) + self.write_chunk_size - 1) // self.write_chunk_size} chunks")
 
         return bytes_written
 
@@ -427,7 +425,7 @@ class SLE4442Interface:
             ValueError: If address is outside protected range (0-31)
         """
         if address < 0 or address >= PROT_BITS:
-            raise ValueError(f"Address {address} is outside protected range (0-{PROT_BITS-1})")
+            raise ValueError(f"Address {address} is outside protected range (0-{PROT_BITS - 1})")
 
         prot = self.read_protection_bits()
 
@@ -457,7 +455,7 @@ class SLE4442Interface:
 
         apdu = UNLOCK_APDU + list(pin_bytes)
         resp = self.transmit(apdu)
-        
+
         if len(resp) < 2:
             raise RuntimeError("Invalid unlock response")
 
@@ -578,7 +576,6 @@ class SLE4442Interface:
             'write_apdu': format_apdu(OMNIKEY_WRITE_APDU) if self.is_omnikey else format_apdu(WRITE_APDU)
         }
 
-
 # CLI Implementation
 class CLIManager:
     """Command-line interface manager for SLE4442"""
@@ -671,7 +668,6 @@ class CLIManager:
         # Read input data
         if args.input == '-':
             # Read from stdin
-            import sys
             hex_data = sys.stdin.read().strip()
         else:
             # Read from file
@@ -913,44 +909,25 @@ Examples:
 
     return parser
 
-
 # PyQt GUI
-if __name__ == "__main__":
-    parser = build_cli_parser()
-    args = parser.parse_args()
-
-    # If a command is specified, run CLI mode
-    if args.command:
-        sys.exit(run_cli_with_args(args))
-
-    # Otherwise, try to launch GUI
-    if args.nogui or not HAS_QT:
-        if not HAS_QT and not args.nogui:
-            print("PyQt5 not available. Use CLI commands or install PyQt5 for GUI.")
-            print("\nTry: python sle4442_manager.py --help")
-        else:
-            print("Use CLI commands. Try: python sle4442_manager.py --help")
-        sys.exit(0)
-
-    # GUI application
+if HAS_QT:
     class MainWindow(QtWidgets.QMainWindow):
         def __init__(self):
             super().__init__()
             self.setWindowTitle("SLE4442 Manager")
             self.resize(1000, 700)
 
-            self.intf = SLE4442Interface(log_callback=self.log)
-            self.intf.establish()
-            self.current_reader = None
-            self.loaded_data = None  # Store imported data
-
-            # Create menu bar
-            self.create_menus()
-
             # Layout
             w = QtWidgets.QWidget()
             self.setCentralWidget(w)
             v = QtWidgets.QVBoxLayout(w)
+
+            self.intf = SLE4442Interface(log_callback=self.log)
+            self.intf.establish()
+            self.current_reader = None
+            self.loaded_data = None
+
+            self.create_menus()
 
             # Top controls
             top = QtWidgets.QHBoxLayout()
@@ -981,6 +958,7 @@ if __name__ == "__main__":
             # Main memory view
             mem_label = QtWidgets.QLabel("Main Memory (256 bytes):")
             v.addWidget(mem_label)
+
             self.hex_view = QtWidgets.QPlainTextEdit()
             self.hex_view.setFont(QtGui.QFont("Courier", 10))
             self.hex_view.setReadOnly(True)
@@ -1016,7 +994,6 @@ if __name__ == "__main__":
             QtCore.QTimer.singleShot(100, self.check_readers_at_startup)
 
         def check_readers_at_startup(self):
-            """Check for readers at startup and show alert if none found"""
             try:
                 readers = self.intf.list_readers()
                 if not readers:
@@ -1028,7 +1005,6 @@ if __name__ == "__main__":
                 self.show_no_readers_alert(error_msg=str(e))
 
         def show_no_readers_alert(self, error_msg=None):
-            """Show alert when no readers are found"""
             msg = "⚠️ No Smart Card Readers Found\n\n"
 
             if error_msg:
@@ -1068,27 +1044,24 @@ if __name__ == "__main__":
                 self.set_status("No readers available")
 
         def create_menus(self):
-            """Create application menu bar"""
             menubar = self.menuBar()
 
-            # Reader menu
             self.reader_menu = menubar.addMenu("&Readers")
             self.reader_group = QtWidgets.QActionGroup(self)
             self.reader_group.triggered.connect(self.on_reader_selected)
 
-            # Card menu
             card_menu = menubar.addMenu("&Card")
 
             actions = [
                 ("&Read All", self.do_read_all, None),
-                None,  # Separator
+                None,
                 ("&Unlock (PSC)", self.do_unlock, None),
                 ("&Change PIN", self.do_change_pin, "Ctrl+P"),
-                None,  # Separator
+                None,
                 ("&Export HEX", self.do_export_hex, "Ctrl+E"),
                 ("&Import HEX", self.do_import_hex, "Ctrl+I"),
                 ("&Write to Card", self.do_write_to_card, "Ctrl+W"),
-                None,  # Separator
+                None,
                 ("Card &Information", self.show_card_info, None),
                 ("&Security Memory", self.show_security_memory, None),
                 ("P&rotection Bits", self.show_protection_bits, None),
@@ -1105,14 +1078,12 @@ if __name__ == "__main__":
                         action.setShortcut(shortcut)
                     card_menu.addAction(action)
 
-            # Tools menu
             tools_menu = menubar.addMenu("&Tools")
             raw_apdu_action = QtWidgets.QAction("Send Raw &APDU", self)
             raw_apdu_action.setShortcut("Ctrl+R")
             raw_apdu_action.triggered.connect(self.do_send_raw_apdu)
             tools_menu.addAction(raw_apdu_action)
 
-            # Settings menu
             settings_menu = menubar.addMenu("&Settings")
 
             self.apdu_log_action = QtWidgets.QAction("Log &APDUs", self)
@@ -1127,34 +1098,28 @@ if __name__ == "__main__":
             clear_log_action.triggered.connect(self.clear_log)
             settings_menu.addAction(clear_log_action)
 
-            # Help menu
             help_menu = menubar.addMenu("&Help")
             about_action = QtWidgets.QAction("&About", self)
             about_action.triggered.connect(self.show_about)
             help_menu.addAction(about_action)
 
         def toggle_apdu_logging(self):
-            """Toggle APDU logging on/off"""
             self.intf.log_apdus = self.apdu_log_action.isChecked()
             status = "enabled" if self.intf.log_apdus else "disabled"
             self.log(f"APDU logging {status}")
 
         def clear_log(self):
-            """Clear log view"""
             self.log_view.clear()
             self.log("Log cleared")
 
         def refresh_readers_menu(self):
-            """Refresh the Readers menu"""
             self.reader_menu.clear()
 
-            # Add Refresh action at top
             refresh_action = QtWidgets.QAction("Refresh Readers", self)
             refresh_action.triggered.connect(self.refresh_readers_menu)
             self.reader_menu.addAction(refresh_action)
             self.reader_menu.addSeparator()
 
-            # Recreate reader group
             self.reader_group = QtWidgets.QActionGroup(self)
             self.reader_group.triggered.connect(self.on_reader_selected)
 
@@ -1179,7 +1144,6 @@ if __name__ == "__main__":
                 self.log(f"Error listing readers: {e}")
 
         def on_reader_selected(self, action):
-            """Handle reader selection"""
             reader_name = action.data()
             try:
                 if self.intf.hcard:
@@ -1194,17 +1158,8 @@ if __name__ == "__main__":
                 QtWidgets.QMessageBox.critical(self, "Connection Error", str(e))
 
         def handle_card_error(self, error, operation_name, offer_unlock=False, offer_raw_apdu=False):
-            """Generic handler for card errors that uses the exception message from .transmit()
-
-            Args:
-                error: The exception object containing the detailed message
-                operation_name: Name of the operation that failed
-                offer_unlock: If True, show "Unlock Card" and "Check Security" buttons
-                offer_raw_apdu: If True, show "Open Raw APDU" option for INS not supported errors
-            """
             msg = QtWidgets.QMessageBox(self)
 
-            # Set icon based on error type
             if isinstance(error, WrongPINError):
                 msg.setIcon(QtWidgets.QMessageBox.Critical)
                 msg.setWindowTitle("Wrong PIN")
@@ -1219,15 +1174,13 @@ if __name__ == "__main__":
                 msg.setWindowTitle(f"{operation_name} Error")
 
             msg.setText(f"{operation_name} failed")
-            # Use the full error message from .transmit() - this is the key optimization
             msg.setInformativeText(str(error))
 
-            # Handle buttons based on error type
             if offer_raw_apdu and isinstance(error, INSNotSupportedError):
                 msg.addButton("Open Raw APDU Tool", QtWidgets.QMessageBox.YesRole)
                 msg.addButton(QtWidgets.QMessageBox.Close)
 
-                if msg.exec_() == 0:  # Yes role clicked
+                if msg.exec_() == 0:
                     self.do_send_raw_apdu()
             elif offer_unlock:
                 unlock_btn = msg.addButton("Unlock Card", QtWidgets.QMessageBox.ActionRole)
@@ -1246,30 +1199,24 @@ if __name__ == "__main__":
                 msg.exec_()
 
         def handle_exception(self, e, operation_name):
-            """Handle exceptions with specific error type detection"""
             self.log(f"{operation_name} error: {e}")
             self.set_status(f"{operation_name} failed")
 
-            # Use unified handler with error-specific options
             if isinstance(e, INSNotSupportedError):
                 self.handle_card_error(e, operation_name, offer_raw_apdu=True)
             elif isinstance(e, (CommandNotAllowedError, SecurityNotSatisfiedError, WrongPINError)):
                 self.handle_card_error(e, operation_name, offer_unlock=True)
             else:
-                # Generic error without special handling
                 QtWidgets.QMessageBox.critical(self, f"{operation_name} Error", str(e))
 
         def log(self, message):
-            """Add message to log with timestamp"""
             timestamp = datetime.now().strftime("%H:%M:%S")
             self.log_view.appendPlainText(f"[{timestamp}] {message}")
 
         def set_status(self, text):
-            """Set status bar text"""
             self.status_label.setText(text)
 
         def do_read_all(self):
-            """Read all card memory"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1288,7 +1235,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Read")
 
         def do_import_hex(self):
-            """Import raw HEX file (512 hex characters = 256 bytes)"""
             filename, _ = QtWidgets.QFileDialog.getOpenFileName(
                 self, "Import HEX File", "",
                 "HEX Files (*.hex *.txt);;All Files (*.*)"
@@ -1304,7 +1250,7 @@ if __name__ == "__main__":
 
                 if len(hexstr) != MAIN_MEM_SIZE * 2:
                     raise ValueError(
-                        f"HEX file must contain exactly {MAIN_MEM_SIZE*2} hex characters "
+                        f"HEX file must contain exactly {MAIN_MEM_SIZE * 2} hex characters "
                         f"({MAIN_MEM_SIZE} bytes), found {len(hexstr)}"
                     )
 
@@ -1333,7 +1279,6 @@ if __name__ == "__main__":
                 )
 
         def do_write_to_card(self):
-            """Write loaded data to card"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1350,7 +1295,6 @@ if __name__ == "__main__":
                 self.log("Write failed: no data loaded")
                 return
 
-            # Show confirmation dialog
             msg = (
                 "⚠️ WARNING: Write Operation\n\n"
                 "You are about to write data to the card.\n"
@@ -1378,11 +1322,8 @@ if __name__ == "__main__":
                 self.log("Starting write operation...")
                 self.set_status("Writing to card...")
 
-                # Write data
-                self.log(f"Writing {len(self.loaded_data)} bytes...")
                 bytes_written = self.intf.write(0, self.loaded_data)
 
-                # Verify
                 self.log("Verifying written data...")
                 verify_data = self.intf.read(0, MAIN_MEM_SIZE)
 
@@ -1399,10 +1340,8 @@ if __name__ == "__main__":
                     self.log("✅ Verification PASSED")
                     self.set_status(f"Write successful - {bytes_written} bytes")
 
-                    # Update display with new data
                     self.hex_view.setPlainText(hexdump(verify_data))
                 else:
-                    # Find differences
                     diff_count = sum(
                         1 for i in range(len(verify_data))
                         if verify_data[i] != self.loaded_data[i]
@@ -1427,7 +1366,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Write")
 
         def do_export_hex(self):
-            """Export card data as raw HEX (512 hex characters)"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1452,7 +1390,6 @@ if __name__ == "__main__":
                     self.log("Export cancelled by user")
                     return
 
-                # Write as continuous hex string
                 with open(filename, "w") as f:
                     f.write(main_memory.hex().upper())
 
@@ -1474,7 +1411,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Export")
 
         def do_unlock(self):
-            """Unlock card with 3-byte PSC (6 hex digits)"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1513,7 +1449,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Unlock")
 
         def do_change_pin(self):
-            """Change card PSC (PIN)"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1522,11 +1457,9 @@ if __name__ == "__main__":
                 self.log("Change PIN failed: not connected")
                 return
 
-            # Check if OMNIKEY reader
             reader_info = self.intf.get_reader_info()
             is_omnikey = reader_info['is_omnikey']
 
-            # Warning dialog
             msg = (
                 "⚠️ WARNING: Change PIN Operation\n\n"
                 "You are about to change the card's PSC (PIN).\n"
@@ -1567,7 +1500,6 @@ if __name__ == "__main__":
 
             old_pin_bytes = None
 
-            # Get old PIN if OMNIKEY reader
             if is_omnikey:
                 old_pin, ok = QtWidgets.QInputDialog.getText(
                     self, "Change PIN - Old PSC",
@@ -1590,7 +1522,6 @@ if __name__ == "__main__":
                 old_pin_bytes = bytes.fromhex(old_pin)
                 self.log(f"Old PSC provided: {old_pin}")
             else:
-                # For standard readers, remind to unlock first
                 msg_box = QtWidgets.QMessageBox(self)
                 msg_box.setIcon(QtWidgets.QMessageBox.Warning)
                 msg_box.setWindowTitle("Unlock Required")
@@ -1610,7 +1541,6 @@ if __name__ == "__main__":
 
                 if clicked == unlock_btn:
                     self.do_unlock()
-                    # Ask if they want to continue after unlocking
                     retry = QtWidgets.QMessageBox.question(
                         self, "Continue?",
                         "Card unlock attempted. Do you want to continue with PIN change?",
@@ -1622,7 +1552,6 @@ if __name__ == "__main__":
                     self.log("Change PIN cancelled by user")
                     return
 
-            # Get new PIN
             new_pin, ok = QtWidgets.QInputDialog.getText(
                 self, "Change PIN - New PSC",
                 "Enter NEW 3-byte PSC (6 hex digits, e.g. 123456):"
@@ -1641,7 +1570,6 @@ if __name__ == "__main__":
                 self.log("Change PIN failed: invalid new PSC format")
                 return
 
-            # Confirm new PIN
             confirm_pin, ok = QtWidgets.QInputDialog.getText(
                 self, "Confirm New PIN",
                 "Re-enter NEW PSC to confirm:"
@@ -1667,17 +1595,14 @@ if __name__ == "__main__":
                     self.log(f"Attempting OMNIKEY PIN change: {old_pin} -> {new_pin}")
                 else:
                     self.log(f"Attempting standard PIN change to: {new_pin}")
-                    # Try to read current security memory (may not be supported)
                     try:
                         sec_before = self.intf.read_security()
                         self.log(f"Current PSC: {sec_before[1:].hex().upper()}")
                     except INSNotSupportedError:
                         self.log("Note: Reader doesn't support reading security memory")
 
-                # Change PIN (with old PIN for OMNIKEY)
                 self.intf.change_pin(new_pin_bytes, old_pin_bytes)
 
-                # Try to verify change by reading security memory
                 verification_supported = True
                 try:
                     sec_after = self.intf.read_security()
@@ -1686,7 +1611,7 @@ if __name__ == "__main__":
                 except INSNotSupportedError:
                     self.log("Note: Cannot verify PIN change - reader doesn't support reading security memory")
                     verification_supported = False
-                    verified = True  # Assume success based on command response
+                    verified = True
 
                 if verified:
                     info = (
@@ -1727,7 +1652,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Change PIN")
 
         def show_card_info(self):
-            """Show card information"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1761,7 +1685,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Card information")
 
         def show_security_memory(self):
-            """Show security memory"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1793,7 +1716,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Security memory")
 
         def show_protection_bits(self):
-            """Show protection bits"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1805,7 +1727,6 @@ if __name__ == "__main__":
                 self.log("Reading protection bits...")
                 prot = self.intf.read_protection_bits()
 
-                # Convert to binary representation
                 bits = []
                 for byte in prot:
                     for i in range(8):
@@ -1819,7 +1740,6 @@ if __name__ == "__main__":
                     f"Bit = 0: Byte is write-protected\n\n"
                 )
 
-                # Show status of first 32 bytes
                 protected_count = sum(1 for b in bits if b == 0)
                 info += (
                     f"Protected bytes: {protected_count}/32\n"
@@ -1832,7 +1752,6 @@ if __name__ == "__main__":
                 self.handle_exception(e, "Protection bits")
 
         def do_send_raw_apdu(self):
-            """Send raw APDU command to card"""
             if not self.intf.hcard:
                 QtWidgets.QMessageBox.warning(
                     self, "Not Connected",
@@ -1841,17 +1760,14 @@ if __name__ == "__main__":
                 self.log("Send APDU failed: not connected")
                 return
 
-            # Get reader info
             reader_info = self.intf.get_reader_info()
 
-            # Create dialog for APDU input
             dialog = QtWidgets.QDialog(self)
             dialog.setWindowTitle("Send Raw APDU")
             dialog.setMinimumWidth(600)
 
             layout = QtWidgets.QVBoxLayout(dialog)
 
-            # Info label with reader-specific information
             info_text = (
                 "Enter APDU command as hex bytes (space-separated or continuous)\n"
                 "Example: FF B0 00 00 10  or  FFB0000010\n\n"
@@ -1895,7 +1811,6 @@ if __name__ == "__main__":
             info_label.setWordWrap(True)
             layout.addWidget(info_label)
 
-            # APDU input
             apdu_label = QtWidgets.QLabel("APDU Command:")
             layout.addWidget(apdu_label)
 
@@ -1904,7 +1819,6 @@ if __name__ == "__main__":
             apdu_input.setPlaceholderText("FF B0 00 00 10")
             layout.addWidget(apdu_input)
 
-            # Quick templates
             templates_label = QtWidgets.QLabel("Quick Templates:")
             layout.addWidget(templates_label)
 
@@ -1934,7 +1848,6 @@ if __name__ == "__main__":
             templates_layout.addStretch()
             layout.addLayout(templates_layout)
 
-            # Response display
             response_label = QtWidgets.QLabel("Response (will appear after sending):")
             layout.addWidget(response_label)
 
@@ -1944,11 +1857,11 @@ if __name__ == "__main__":
             response_view.setMaximumHeight(150)
             layout.addWidget(response_view)
 
-            # Buttons
             button_layout = QtWidgets.QHBoxLayout()
 
             send_btn = QtWidgets.QPushButton("Send APDU")
             send_btn.setDefault(True)
+
             send_btn.setStyleSheet(
                 "QPushButton { background-color: #4CAF50; color: white; "
                 "font-weight: bold; padding: 5px 15px; }"
@@ -1961,7 +1874,6 @@ if __name__ == "__main__":
             button_layout.addWidget(close_btn)
             layout.addLayout(button_layout)
 
-            # Connect buttons
             close_btn.clicked.connect(dialog.accept)
 
             def send_apdu():
@@ -1971,7 +1883,6 @@ if __name__ == "__main__":
                     QtWidgets.QMessageBox.warning(dialog, "Empty APDU", "Please enter an APDU command.")
                     return
 
-                # Validate hex
                 if not all(c in "0123456789ABCDEF" for c in apdu_str):
                     QtWidgets.QMessageBox.warning(
                         dialog, "Invalid APDU",
@@ -1987,13 +1898,11 @@ if __name__ == "__main__":
                     return
 
                 try:
-                    # Convert to bytes
                     apdu_bytes = bytes.fromhex(apdu_str)
                     apdu_list = list(apdu_bytes)
 
                     self.log(f"Sending raw APDU: {format_apdu(apdu_list)}")
 
-                    # Send APDU (without exception checks) - bypass the interface method
                     if self.intf.log_apdus:
                         self.log(f">> APDU: {format_apdu(apdu_list)}")
 
@@ -2004,11 +1913,9 @@ if __name__ == "__main__":
                     if self.intf.log_apdus:
                         self.log(f"<< RESP: {format_apdu(response)} ({len(response)} bytes)")
 
-                    # Format response
                     response_text = f"Raw Response ({len(response)} bytes):\n"
                     response_text += format_apdu(response) + "\n\n"
 
-                    # Parse status words
                     if len(response) >= 2:
                         sw1, sw2 = response[-2], response[-1]
                         response_text += f"Status Words:\n"
@@ -2028,18 +1935,15 @@ if __name__ == "__main__":
                         else:
                             response_text += f"  Status: ERROR ⚠️\n\n"
 
-                        # Data bytes (if any)
                         if len(response) > 2:
                             data_bytes = response[:-2]
                             response_text += f"Data ({len(data_bytes)} bytes):\n"
                             response_text += format_apdu(data_bytes) + "\n\n"
 
-                            # Hex dump for larger data
                             if len(data_bytes) > 8:
                                 response_text += "Hex Dump:\n"
                                 response_text += hexdump(bytes(data_bytes)) + "\n\n"
 
-                            # ASCII representation
                             ascii_repr = ''.join(
                                 chr(b) if 32 <= b < 127 else '.'
                                 for b in data_bytes
@@ -2059,13 +1963,11 @@ if __name__ == "__main__":
 
             send_btn.clicked.connect(send_apdu)
 
-            # Allow Enter key to send
             apdu_input.returnPressed.connect(send_apdu)
 
             dialog.exec_()
 
         def show_about(self):
-            """Show about dialog"""
             about_text = """SLE4442 Manager
 
 A tool for reading and writing SLE4442 memory cards.
@@ -2088,7 +1990,6 @@ Always backup your cards before making changes."""
             QtWidgets.QMessageBox.about(self, "About SLE4442 Manager", about_text)
 
         def closeEvent(self, event):
-            """Handle window close event"""
             try:
                 if self.intf.hcard:
                     self.intf.disconnect()
@@ -2096,6 +1997,23 @@ Always backup your cards before making changes."""
             except:
                 pass
             event.accept()
+
+# Entry point
+if __name__ == "__main__":
+    parser = build_cli_parser()
+    args = parser.parse_args()
+
+    # If a command is specified, run CLI mode
+    if args.command: sys.exit(run_cli_with_args(args))
+
+    # Otherwise, try to launch GUI
+    if args.nogui or not HAS_QT:
+        if not HAS_QT and not args.nogui:
+            print("PyQt5 not available. Use CLI commands or install PyQt5 for GUI.")
+            print("\nTry: python sle4442_manager.py --help")
+        else:
+            print("Use CLI commands. Try: python sle4442_manager.py --help")
+        sys.exit(0)
 
     app = QtWidgets.QApplication(sys.argv)
     win = MainWindow()
