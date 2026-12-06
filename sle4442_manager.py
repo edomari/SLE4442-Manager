@@ -3,7 +3,8 @@
 sle4442_manager.py
 SLE4442 Manager (GUI + CLI)
 Supports: read memory, write memory, read protection memory, read security memory,
-unlock with PSC (3-byte PIN), change PIN, hexdump/base64 views, import/export .hex files.
+unlock with PSC (3-byte PIN), change PIN, hexdump/base64 views, import/export .hex files,
+and interactive byte-by-byte grid editing.
 
 Author: Lorenzo Di Fuccia
 Requirements: pyscard, PyQt5 (optional for GUI)
@@ -911,6 +912,30 @@ Examples:
 
 # PyQt GUI
 if HAS_QT:
+    class ByteCell(QtWidgets.QLineEdit):
+        """A single editable/clickable byte cell in the memory grid."""
+        clicked = QtCore.pyqtSignal(int)
+
+        UNCHANGED_STYLE = ""
+        MODIFIED_STYLE = "background-color: #FFF3A0; color: #000000; font-weight: bold;"
+
+        def __init__(self, addr, parent=None):
+            super().__init__(parent)
+            self.addr = addr
+            self.setMaxLength(2)
+            self.setAlignment(QtCore.Qt.AlignCenter)
+            self.setFont(QtGui.QFont("Courier", 10))
+            self.setFixedWidth(30)
+            self.setValidator(QtGui.QRegExpValidator(QtCore.QRegExp("[0-9A-Fa-f]{0,2}")))
+            self.setReadOnly(True)
+            self.setStyleSheet(self.UNCHANGED_STYLE)
+            self.setToolTip(f"Address 0x{addr:02X}")
+
+        def mousePressEvent(self, event):
+            self.clicked.emit(self.addr)
+            super().mousePressEvent(event)
+
+
     class MainWindow(QtWidgets.QMainWindow):
         def __init__(self):
             super().__init__()
@@ -926,6 +951,12 @@ if HAS_QT:
             self.intf.establish()
             self.current_reader = None
             self.loaded_data = None
+
+            self.original_data = None
+            self.modified = set()
+            self.card_unlocked = False
+            self.grid_mode = None
+            self.byte_cells = []
 
             self.create_menus()
 
@@ -945,6 +976,12 @@ if HAS_QT:
                 "QPushButton:enabled { background-color: #ff9800; color: white; font-weight: bold; }"
             )
 
+            self.save_btn = QtWidgets.QPushButton("Save")
+            self.save_btn.setEnabled(False)
+            self.save_btn.setStyleSheet(
+                "QPushButton:enabled { background-color: #4CAF50; color: white; font-weight: bold; }"
+            )
+
             top.addWidget(self.read_btn)
             top.addWidget(self.unlock_btn)
             top.addWidget(self.export_btn)
@@ -952,17 +989,36 @@ if HAS_QT:
             top.addWidget(separator)
             top.addWidget(self.import_btn)
             top.addWidget(self.write_btn)
+            separator2 = QtWidgets.QLabel(" | ")
+            top.addWidget(separator2)
+            top.addWidget(self.save_btn)
             top.addStretch()
             v.addLayout(top)
 
             # Main memory view
-            mem_label = QtWidgets.QLabel("Main Memory (256 bytes):")
+            mem_label = QtWidgets.QLabel("Main Memory (256 bytes) — click a byte to edit it (unlock required):")
             v.addWidget(mem_label)
 
-            self.hex_view = QtWidgets.QPlainTextEdit()
-            self.hex_view.setFont(QtGui.QFont("Courier", 10))
-            self.hex_view.setReadOnly(True)
-            v.addWidget(self.hex_view, 2)
+            # --- Griglia Esadecimale gestita con StackedWidget ---
+            self.mem_stack = QtWidgets.QStackedWidget()
+
+            # Pagina 0: Placeholder (Nessun dato caricato)
+            self.placeholder_lbl = QtWidgets.QLabel("No data loaded.\nClick 'Read All' or 'Import .hex' to view memory.")
+            self.placeholder_lbl.setAlignment(QtCore.Qt.AlignCenter)
+            # Stile neutro che va bene sia per XP che per Dark Mode
+            self.placeholder_lbl.setStyleSheet("color: #777; font-size: 14px;")
+            self.mem_stack.addWidget(self.placeholder_lbl)
+
+            # Pagina 1: La griglia vera e propria
+            self.hex_scroll = QtWidgets.QScrollArea()
+            self.hex_scroll.setWidgetResizable(True)
+            self.hex_grid_widget, self.byte_cells = self.build_hex_grid(16)
+            self.hex_scroll.setWidget(self.hex_grid_widget)
+            self.mem_stack.addWidget(self.hex_scroll)
+
+            # Aggiungiamo lo stack al layout principale, partendo dalla pagina vuota (0)
+            v.addWidget(self.mem_stack, 2)
+            self.mem_stack.setCurrentIndex(0)
 
             # Log view
             log_label = QtWidgets.QLabel("Log:")
@@ -985,6 +1041,7 @@ if HAS_QT:
             self.write_btn.clicked.connect(self.do_write_to_card)
             self.export_btn.clicked.connect(self.do_export_hex)
             self.unlock_btn.clicked.connect(self.do_unlock)
+            self.save_btn.clicked.connect(self.do_save_bytes)
 
             # Initialize
             self.log("Application started")
@@ -992,6 +1049,246 @@ if HAS_QT:
 
             # Check for readers at startup
             QtCore.QTimer.singleShot(100, self.check_readers_at_startup)
+
+        # ---------------------------------------------------------------
+        # Grid & Column Management
+        # ---------------------------------------------------------------
+        def build_hex_grid(self, cols=16):
+            container = QtWidgets.QWidget()
+            grid = QtWidgets.QGridLayout(container)
+            grid.setSpacing(2)
+
+            grid.addWidget(QtWidgets.QLabel(""), 0, 0)
+            for col in range(cols):
+                lbl = QtWidgets.QLabel(f"{col:X}")
+                lbl.setAlignment(QtCore.Qt.AlignCenter)
+                lbl.setStyleSheet("font-weight: bold;")
+                grid.addWidget(lbl, 0, col + 1)
+
+            cells = []
+            rows = MAIN_MEM_SIZE // cols
+            if MAIN_MEM_SIZE % cols != 0:
+                rows += 1
+
+            for row in range(rows):
+                addr_lbl = QtWidgets.QLabel(f"{row * cols:02X}")
+                addr_lbl.setStyleSheet("font-weight: bold;")
+                grid.addWidget(addr_lbl, row + 1, 0)
+
+                for col in range(cols):
+                    addr = row * cols + col
+                    if addr >= MAIN_MEM_SIZE:
+                        break
+                    cell = ByteCell(addr)
+                    cell.clicked.connect(self.on_byte_clicked)
+                    cell.editingFinished.connect(lambda a=addr: self.on_byte_edited(a))
+                    grid.addWidget(cell, row + 1, col + 1)
+                    cells.append(cell)
+
+            grid.setRowStretch(rows + 1, 1)
+            grid.setColumnStretch(cols + 1, 1)
+            return container, cells
+
+        def load_data_into_grid(self, data, editable_source=True):
+            if len(data) != len(self.byte_cells):
+                self.log(
+                    f"⚠️ Expected {len(self.byte_cells)} bytes, got {len(data)} "
+                    f"from the reader - truncating/padding to fit the grid"
+                )
+                if len(data) > len(self.byte_cells):
+                    data = data[:len(self.byte_cells)]
+                else:
+                    data = bytes(data) + b'\x00' * (len(self.byte_cells) - len(data))
+
+            for addr, b in enumerate(data):
+                cell = self.byte_cells[addr]
+                cell.blockSignals(True)
+                cell.setText(f"{b:02X}")
+                cell.blockSignals(False)
+                cell.setStyleSheet(ByteCell.UNCHANGED_STYLE)
+                cell.setReadOnly(True)
+
+            self.modified.clear()
+            self.save_btn.setEnabled(False)
+
+            if editable_source:
+                self.original_data = bytearray(data)
+                self.grid_mode = "card"
+                if self.card_unlocked:
+                    for cell in self.byte_cells:
+                        cell.setReadOnly(False)
+            else:
+                self.original_data = None
+                self.grid_mode = "preview"
+
+            # Switch to the grid page now that data is loaded
+            self.mem_stack.setCurrentIndex(1)
+
+        def on_byte_clicked(self, addr):
+            if self.grid_mode != "card" or self.original_data is None:
+                QtWidgets.QMessageBox.information(
+                    self, "Read-Only Preview",
+                    "This is a read-only preview.\n\n"
+                    "Press 'Read All' to load the card's actual memory and "
+                    "enable byte-by-byte editing."
+                )
+                return
+
+            if not self.intf.hcard:
+                QtWidgets.QMessageBox.warning(
+                    self, "Not Connected",
+                    "Please select a reader from the Readers menu first."
+                )
+                return
+
+            if not self.card_unlocked:
+                self.unlock_for_editing(focus_addr=addr)
+                return
+
+            cell = self.byte_cells[addr]
+            cell.setReadOnly(False)
+            cell.selectAll()
+
+        def unlock_for_editing(self, focus_addr=None):
+            pin, ok = QtWidgets.QInputDialog.getText(
+                self, "Unlock to Edit",
+                "Enter 3-byte PSC (6 hex digits) to enable byte-by-byte editing:"
+            )
+
+            if not ok:
+                return
+
+            pin = pin.strip().replace(" ", "").upper()
+
+            if len(pin) != 6 or not all(c in "0123456789ABCDEF" for c in pin):
+                QtWidgets.QMessageBox.warning(
+                    self, "Invalid PIN",
+                    "PSC must be exactly 6 hex digits (0-9, A-F).\nExample: FFFFFF"
+                )
+                return
+
+            try:
+                pin_bytes = bytes.fromhex(pin)
+                self.log("Attempting unlock for byte editing...")
+                res = self.intf.unlock_with_pin_bytes(pin_bytes)
+
+                if res == "unlocked":
+                    self.card_unlocked = True
+                    for cell in self.byte_cells:
+                        cell.setReadOnly(False)
+                    self.log("✅ Card unlocked - byte editing enabled")
+                    self.set_status("Unlocked — click any byte to edit")
+
+                    if focus_addr is not None:
+                        cell = self.byte_cells[focus_addr]
+                        cell.setFocus()
+                        cell.selectAll()
+                else:
+                    QtWidgets.QMessageBox.warning(
+                        self, "Unlock Failed", f"Result: {res}"
+                    )
+                    self.log(f"Unlock for editing failed: {res}")
+            except Exception as e:
+                self.handle_exception(e, "Unlock")
+
+        def on_byte_edited(self, addr):
+            cell = self.byte_cells[addr]
+            text = cell.text().upper()
+
+            if len(text) != 2 or not all(c in "0123456789ABCDEF" for c in text):
+                if self.original_data is not None:
+                    cell.blockSignals(True)
+                    cell.setText(f"{self.original_data[addr]:02X}")
+                    cell.blockSignals(False)
+                return
+
+            cell.blockSignals(True)
+            cell.setText(text)
+            cell.blockSignals(False)
+
+            new_val = int(text, 16)
+
+            if self.original_data is not None and new_val == self.original_data[addr]:
+                self.modified.discard(addr)
+                cell.setStyleSheet(ByteCell.UNCHANGED_STYLE)
+            else:
+                self.modified.add(addr)
+                cell.setStyleSheet(ByteCell.MODIFIED_STYLE)
+
+            self.save_btn.setEnabled(len(self.modified) > 0)
+
+        def do_save_bytes(self):
+            if not self.intf.hcard:
+                QtWidgets.QMessageBox.warning(
+                    self, "Not Connected",
+                    "Please select a reader from the Readers menu first."
+                )
+                return
+
+            if not self.modified:
+                return
+
+            changes = sorted(self.modified)
+            preview_lines = [
+                f"0x{addr:02X}: {self.original_data[addr]:02X} → {self.byte_cells[addr].text()}"
+                for addr in changes
+            ]
+            preview = "\n".join(preview_lines[:20])
+            if len(preview_lines) > 20:
+                preview += f"\n... and {len(preview_lines) - 20} more byte(s)"
+
+            msg = (
+                f"⚠️ You are about to write {len(changes)} modified byte(s) to the card:\n\n"
+                f"{preview}\n\n"
+                "This operation is permanent. Continue?"
+            )
+
+            reply = QtWidgets.QMessageBox.warning(
+                self, "Confirm Save", msg,
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No
+            )
+
+            if reply != QtWidgets.QMessageBox.Yes:
+                self.log("Save cancelled by user")
+                return
+
+            try:
+                self.log(f"Saving {len(changes)} modified byte(s)...")
+                self.set_status("Saving changes...")
+
+                for addr in changes:
+                    val = int(self.byte_cells[addr].text(), 16)
+                    self.intf.write(addr, bytes([val]))
+
+                self.log("Verifying changes...")
+                verify_data = self.intf.read(0, MAIN_MEM_SIZE)
+
+                failed = [
+                    addr for addr in changes
+                    if verify_data[addr] != int(self.byte_cells[addr].text(), 16)
+                ]
+
+                self.load_data_into_grid(verify_data, editable_source=True)
+
+                if not failed:
+                    self.log(f"✅ Saved {len(changes)} byte(s) successfully")
+                    self.set_status(f"Saved {len(changes)} byte(s)")
+                    QtWidgets.QMessageBox.information(
+                        self, "Saved",
+                        f"✅ {len(changes)} byte(s) written and verified successfully."
+                    )
+                else:
+                    self.log(f"⚠️ {len(failed)} byte(s) failed to write (protected?)")
+                    self.set_status("Save completed with errors")
+                    QtWidgets.QMessageBox.warning(
+                        self, "Partial Save",
+                        f"⚠️ {len(failed)} byte(s) were not written correctly.\n"
+                        f"Addresses: {', '.join(f'0x{a:02X}' for a in failed)}\n\n"
+                        "They may be write-protected (check Protection Bits)."
+                    )
+            except Exception as e:
+                self.handle_exception(e, "Save")
 
         def check_readers_at_startup(self):
             try:
@@ -1152,6 +1449,10 @@ if HAS_QT:
                 self.current_reader = reader_name
                 self.set_status(f"Connected: {reader_name}")
                 self.log(f"Connected to reader: {reader_name}")
+
+                self.card_unlocked = False
+                for cell in self.byte_cells:
+                    cell.setReadOnly(True)
             except Exception as e:
                 self.set_status("Connection failed")
                 self.log(f"Error connecting to {reader_name}: {e}")
@@ -1228,7 +1529,7 @@ if HAS_QT:
             try:
                 self.log("Reading main memory...")
                 data = self.intf.read(0, MAIN_MEM_SIZE)
-                self.hex_view.setPlainText(hexdump(data))
+                self.load_data_into_grid(data, editable_source=True)
                 self.log(f"Read {len(data)} bytes successfully")
                 self.set_status(f"Read OK — {len(data)} bytes")
             except Exception as e:
@@ -1256,7 +1557,7 @@ if HAS_QT:
 
                 data = bytes.fromhex(hexstr)
                 self.loaded_data = data
-                self.hex_view.setPlainText(hexdump(data))
+                self.load_data_into_grid(data, editable_source=False)
                 self.write_btn.setEnabled(True)
 
                 info = (
@@ -1340,7 +1641,7 @@ if HAS_QT:
                     self.log("✅ Verification PASSED")
                     self.set_status(f"Write successful - {bytes_written} bytes")
 
-                    self.hex_view.setPlainText(hexdump(verify_data))
+                    self.load_data_into_grid(verify_data, editable_source=True)
                 else:
                     diff_count = sum(
                         1 for i in range(len(verify_data))
@@ -1441,6 +1742,12 @@ if HAS_QT:
                 pin_bytes = bytes.fromhex(pin)
                 self.log(f"Attempting unlock with PSC: {pin}")
                 res = self.intf.unlock_with_pin_bytes(pin_bytes)
+
+                if res == "unlocked":
+                    self.card_unlocked = True
+                    if self.grid_mode == "card":
+                        for cell in self.byte_cells:
+                            cell.setReadOnly(False)
 
                 QtWidgets.QMessageBox.information(self, "Unlock Result", f"Result: {res}")
                 self.set_status(f"Unlock result: {res}")
