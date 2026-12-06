@@ -4,7 +4,7 @@ sle4442_manager.py
 SLE4442 Manager (GUI + CLI)
 Supports: read memory, write memory, read protection memory, read security memory,
 unlock with PSC (3-byte PIN), change PIN, hexdump/base64 views, import/export .hex files,
-and interactive byte-by-byte grid editing.
+interactive byte-by-byte grid editing and configurable grid columns (8/16/32).
 
 Author: Lorenzo Di Fuccia
 Requirements: pyscard, PyQt5 (optional for GUI)
@@ -995,9 +995,20 @@ if HAS_QT:
             top.addStretch()
             v.addLayout(top)
 
-            # Main memory view
+            # --- Intestazione Memoria e Selezione Colonne (Sempre visibile) ---
+            header_lay = QtWidgets.QHBoxLayout()
             mem_label = QtWidgets.QLabel("Main Memory (256 bytes) — click a byte to edit it (unlock required):")
-            v.addWidget(mem_label)
+
+            self.col_combo = QtWidgets.QComboBox()
+            self.col_combo.addItems(["8 columns", "16 columns", "32 columns"])
+            self.col_combo.setCurrentIndex(1)  # Default 16 colonne
+            self.col_combo.currentIndexChanged.connect(self.rebuild_grid)
+
+            header_lay.addWidget(mem_label)
+            header_lay.addStretch()
+            header_lay.addWidget(QtWidgets.QLabel("Columns:"))
+            header_lay.addWidget(self.col_combo)
+            v.addLayout(header_lay)
 
             # --- Griglia Esadecimale gestita con StackedWidget ---
             self.mem_stack = QtWidgets.QStackedWidget()
@@ -1088,6 +1099,32 @@ if HAS_QT:
             grid.setRowStretch(rows + 1, 1)
             grid.setColumnStretch(cols + 1, 1)
             return container, cells
+
+        def rebuild_grid(self):
+            cols_text = self.col_combo.currentText()
+            cols = int(cols_text.split()[0])
+
+            current_texts = {cell.addr: cell.text() for cell in self.byte_cells}
+
+            self.hex_grid_widget, self.byte_cells = self.build_hex_grid(cols)
+            self.hex_scroll.setWidget(self.hex_grid_widget)
+
+            for cell in self.byte_cells:
+                addr = cell.addr
+                if addr in current_texts:
+                    cell.blockSignals(True)
+                    cell.setText(current_texts[addr])
+                    cell.blockSignals(False)
+
+                if self.grid_mode == "card" and self.card_unlocked:
+                    cell.setReadOnly(False)
+                else:
+                    cell.setReadOnly(True)
+
+                if addr in self.modified:
+                    cell.setStyleSheet(ByteCell.MODIFIED_STYLE)
+                else:
+                    cell.setStyleSheet(ByteCell.UNCHANGED_STYLE)
 
         def load_data_into_grid(self, data, editable_source=True):
             if len(data) != len(self.byte_cells):
