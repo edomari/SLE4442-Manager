@@ -50,6 +50,12 @@ MAIN_MEM_SIZE = 256            # main EEPROM bytes
 PROT_BITS = 32                 # first 32 bytes have protection bits
 PSC_LENGTH = 3                 # 3-byte programmable security code
 DEFAULT_WRITE_CHUNK_SIZE = 16  # default chunk size for write operations (bytes)
+DEFAULT_READ_CHUNK_SIZE = 32   # default chunk size for read operations (bytes)
+                                # Le is a single APDU byte (max 255): requesting
+                                # MAIN_MEM_SIZE (256) in one shot overflows it, and
+                                # some readers cap the response per-transaction
+                                # regardless of Le. read() loops in chunks to work
+                                # around both issues.
 
 
 # Custom exceptions
@@ -92,13 +98,18 @@ def format_apdu(apdu):
 
 # Card interface class
 class SLE4442Interface:
-    def __init__(self, log_callback=None, write_chunk_size=DEFAULT_WRITE_CHUNK_SIZE):
+    def __init__(self, log_callback=None, write_chunk_size=DEFAULT_WRITE_CHUNK_SIZE,
+                 read_chunk_size=DEFAULT_READ_CHUNK_SIZE):
         """Initialize SLE4442 interface
 
         Args:
             log_callback: Optional callback function for logging
             write_chunk_size: Size of chunks for write operations (default: 16 bytes)
                              Some readers may support larger values for better performance
+            read_chunk_size: Size of chunks for read operations (default: 32 bytes)
+                             Le is a single APDU byte (max 255), and some readers cap
+                             the response per-transaction regardless of Le, so reads
+                             are looped in chunks of this size.
         """
         self.hcontext = None
         self.hcard = None
@@ -108,6 +119,7 @@ class SLE4442Interface:
         self.log_apdus = False
         self.is_omnikey = False  # Track if reader is OMNIKEY
         self.write_chunk_size = write_chunk_size  # Configurable write chunk size
+        self.read_chunk_size = read_chunk_size    # Configurable read chunk size
 
     def establish(self):
         """Establish PC/SC context"""
@@ -267,13 +279,54 @@ class SLE4442Interface:
 
     # High-level operations
     def read(self, addr=0, length=MAIN_MEM_SIZE):
-        """Read data from card memory"""
+        """Read data from card memory (chunked)
+
+        Le is a single APDU byte, so it can never exceed 255 - requesting
+        MAIN_MEM_SIZE (256) in a single transaction overflows it. On top of
+        that, some readers ignore Le for this pseudo-APDU and return more
+        bytes than requested per transaction. To handle both cases, reads
+        are issued in chunks (self.read_chunk_size), and every byte the
+        reader actually returns is kept (nothing is discarded) - so the
+        result may be longer than `length` if the reader over-delivers.
+        The address is advanced by however many bytes were actually
+        received each time, and the loop stops once at least `length`
+        bytes have been collected.
+        """
         if length <= 0:
             return b''
 
-        apdu = READ_APDU + [addr, length]
-        resp = self.transmit(apdu)
-        return self._check_response(resp, "Read")
+        if addr < 0 or addr + length > MAIN_MEM_SIZE:
+            raise ValueError(f"Read would exceed memory size")
+
+        data = bytearray()
+        current_addr = addr
+        remaining = length
+
+        while remaining > 0:
+            # Le must fit in a single byte (max 255)
+            le = min(remaining, self.read_chunk_size, 0xFF)
+
+            apdu = READ_APDU + [current_addr, le]
+            resp = self.transmit(apdu)
+            chunk = self._check_response(resp, f"Read at address {current_addr:02X}")
+
+            if not chunk:
+                raise RuntimeError(
+                    f"Read at address {current_addr:02X} returned no data "
+                    f"(expected up to {le} bytes)"
+                )
+
+            if len(chunk) > le and self.log_callback:
+                self.log_callback(
+                    f"Read at address {current_addr:02X}: reader returned "
+                    f"{len(chunk)} bytes for a {le}-byte request - keeping all of them"
+                )
+
+            data.extend(chunk)
+            current_addr += len(chunk)
+            remaining -= len(chunk)
+
+        return bytes(data)
 
     def write(self, addr, data):
         """Write data to card memory (with reader-specific APDU support)"""
